@@ -1,0 +1,24 @@
+{
+  "apps": { "phone": 145, "camera": 0, "mail": 27, "chat": 150, "browser": 250, "calendar": 0, "music": 340, "maps": 0, "photos": 300, "notes": 85, "weather": 235, "clock": 0 },
+  "looks": {
+    "glass": {
+      "base": "background: linear-gradient(155deg, rgba(255,255,255,.21), rgba(255,255,255,.06) 55%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), inset 0 1px 0 rgba(255,255,255,.38); backdrop-filter: blur(3px);",
+      "app": "--w: 72px; border-radius: calc(19px * var(--roundness)); color: #fff;",
+      "lit": "color: #fff; background: linear-gradient(155deg, color-mix(in oklab, var(--light) 85%, transparent), color-mix(in oklab, var(--color) 72%, transparent) 60%);"
+    },
+    "tray": { "base": "background: rgba(12,17,15,.88); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07);" },
+    "keys": {
+      "base": "background: linear-gradient(#2a2f2e, #191d1c 70%); box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 3px 0 #0a0d0c;",
+      "app": "--w: 72px; border-radius: calc(15px * var(--roundness));"
+    },
+    "beads": {
+      "base": "background: radial-gradient(circle at 34% 24%, rgba(255,255,255,.4), transparent 26%), radial-gradient(circle at 50% 45%, #33403b, #0e1312 74%); box-shadow: 0 6px 10px -3px rgba(0,0,0,.6);",
+      "lit": "color: #101513; background: radial-gradient(circle at 33% 22%, rgba(255,255,255,.85), transparent 26%), radial-gradient(circle at 50% 45%, var(--light), var(--dark) 95%);"
+    },
+    "glow": {
+      "base": "box-shadow: inset 0 0 0 1px rgba(255,255,255,.2), 0 4px 16px 1px rgba(255,255,255,.14);",
+      "lit": "color: var(--light); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color) 45%, transparent), inset 0 -10px 14px -7px var(--color), 0 4px 16px 1px color-mix(in oklab, var(--color) 45%, transparent);"
+    },
+    "solid": { "base": "background: #e9ece9; color: #121513;", "lit": "color: #121513; background: var(--color);" }
+  }
+}

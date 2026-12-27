@@ -1,0 +1,5 @@
+__pycache__/
+.DS_Store
+# what decide writes when a question about decide itself is asked
+/.decide/
+/DECISIONS.md

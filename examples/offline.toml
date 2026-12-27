@@ -1,0 +1,31 @@
+ask = "What should the notes app do without internet?"
+say = "When I'm offline, {save}. If two versions differ, {clash}."
+technical = true
+
+[save]
+title = "Saving while offline"
+[save."Save and send later"]
+say = "save here and send it later"
+why = "You never wait"
+suggested = true
+[save."Save and send later".flow]
+"The internet comes back" = "You write on the train -> *It is saved on the phone -> The internet comes back -> It is sent by itself"
+"The phone breaks first" = "You write on the train -> It is saved on the phone -> *The phone breaks -> The note is lost"
+[save."Don't let me write"]
+say = "don't let me write"
+why = "Nothing can get lost"
+[save."Don't let me write".flow]
+"The internet comes back" = "You open a note on the train -> *It says: read only, you are offline -> You write it later"
+"The phone breaks first" = "You open a note on the train -> It says: read only -> *The phone breaks -> Every note is still online"
+
+[clash]
+title = "Two versions differ"
+[clash."Keep both"]
+say = "keep both and ask me"
+why = "You decide, but you have to look"
+suggested = true
+files = "~ Shopping list\n+ Shopping list (from the phone)"
+[clash."Newest wins"]
+say = "keep the newest one"
+why = "No questions, but words can disappear"
+files = "~ Shopping list\n- the milk you added on the laptop"

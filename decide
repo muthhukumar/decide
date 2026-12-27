@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Ask the user something, show what each answer leads to, and keep what they say.
+
+  decide ask FILE       ask, open the page, and wait for the answer (it is kept if you are stopped)
+  decide wait [NAME]    wait again for an answer in this project
+  decide answers        print answers in this project that no agent has read yet, without waiting
+  decide try FILE       check a question and get a link to look at it yourself; the user does not see it
+  decide open           open the page
+  decide help           how to write a question, with an example of each kind
+
+Add --from NAME to ask in another name, --project DIR to ask for another folder.
+"""
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("decide needs Python 3.11 or newer")
+
+import argparse, json, mimetypes, os, re, secrets, signal, subprocess, threading, time, tomllib, urllib.error, urllib.request, webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+HERE = Path(__file__).resolve().parent
+WEB = HERE / "web"
+HOME = Path(os.environ.get("DECIDE_HOME", "~/.local/share/decide")).expanduser()
+YOURS = Path(os.environ.get("DECIDE_CONFIG", "~/.config/decide")).expanduser()  # the user's own looks, app icons and wallpaper
+PORT = int(os.environ.get("DECIDE_PORT", 4747))
+URL = f"http://127.0.0.1:{PORT}"
+
+# ---------- A question file
+
+SKETCH = {"phone": (360, 780), "desktop": (1280, 800), "piece": (480, 360)}  # what is drawn, and its size
+STORY = ("terminal", "text", "flow", "files", "numbers", "change", "image", "page", "url")  # how an answer in words is shown
+TOP = {"ask", "say", "technical", "css", "size", *SKETCH}
+PART = {"title", "without"}
+OPTION = {"say", "why", "suggested", "look", "css", "html", *STORY}
+slug = lambda s: re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+
+
+def looks():
+    """What is built in, and what the user added: looks.json, apps/<name>.svg and wallpaper.jpg."""
+    built, yours = json.loads((WEB / "looks.json").read_text()), get(YOURS / "looks.json") or {}
+    return {k: built[k] | yours.get(k, {}) for k in built} | {"wallpaper": (YOURS / "wallpaper.jpg").is_file()}
+
+
+def read_question(path):
+    """The file as the page wants it. Everything wrong with it is said at once."""
+    try:
+        raw = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        sys.exit(f"{path}: {e}")
+    wrong, known_looks = [], looks()["looks"]
+    unknown = lambda where, got, known: [wrong.append(f"{where}: I don't know `{k}`. Known: {', '.join(sorted(known))}") for k in got if k not in known]
+    tables = {k: v for k, v in raw.items() if isinstance(v, dict)}
+    top = {k: v for k, v in raw.items() if k not in tables}  # a blank may be called `phone` too
+    unknown("the question", top, TOP)
+    ask, say = top.get("ask", ""), top.get("say", "")
+    if not ask:
+        wrong.append('`ask` is missing: the question, in simple words')
+    kinds = [k for k in SKETCH if k in top]
+    if len(kinds) > 1:
+        wrong.append(f"one picture for a question, not {' and '.join(kinds)}")
+    blanks = re.findall(r"\{(\w+)\}", say)
+    if sorted(blanks) != sorted(tables):
+        wrong.append(f"`say` must have one {{blank}} for each thing to decide. It has {blanks or 'none'}, and the file has {list(tables) or 'none'}")
+    if taken := tables.keys() & {"size", "space", "roundness"}:
+        wrong.append(f"[{taken.pop()}] is the name of a fine tuning. Call the part something else")
+    if len(tables) > 6:
+        wrong.append("more than 6 things to decide at once. Ask in two questions")
+
+    parts = []
+    for k, table in tables.items():
+        options = {n: o for n, o in table.items() if isinstance(o, dict)}
+        unknown(f"[{k}]", table.keys() - options.keys(), PART)
+        if not table.get("title"):
+            wrong.append(f"[{k}] needs a `title`")
+        if not 1 <= len(options) <= 8 or (not kinds and len(options) < 2):
+            wrong.append(f"[{k}] has {len(options)} answers. Give 2 to 8")
+        out = []
+        for name, o in options.items():
+            where = f"[{k}.{name}]"
+            unknown(where, o, OPTION)
+            views = [v for v in STORY if v in o]
+            if o.get("look") and o["look"] not in known_looks:
+                wrong.append(f"{where}: no look called `{o['look']}`. There are: {', '.join(known_looks)}")
+            if kinds:
+                if views:
+                    wrong.append(f"{where}: `{views[0]}` is for questions without a picture. Here use `look`, `css` or `html`")
+                elif not {"look", "css", "html"} & o.keys():
+                    wrong.append(f"{where} draws nothing. Give it a `look`, `css` or `html`")
+            elif len(views) != 1:
+                wrong.append(f"{where} needs one example that shows what happens: {', '.join(STORY)}")
+            view = views[0] if views else None
+            show = o.get(view)
+            show = {n: str(s) for n, s in show.items()} if isinstance(show, dict) else {"": str(show)} if view else {}
+            if view in ("image", "page"):
+                for f in show.values():
+                    if not (f.startswith("http") or (inside(path.parent, f) or Path()).is_file()):
+                        wrong.append(f"{where}: no file {f} next to the question, or it is hidden")
+            if view == "numbers":
+                for line in "\n".join(show.values()).strip().splitlines():
+                    if not re.match(r".+?\s+[\d.]+(\s|$)", line):
+                        wrong.append(f"{where}: `numbers` lines are `name 12 ms`, not `{line}`")
+            out.append({"name": name, "say": o.get("say", name[:1].lower() + name[1:]), "view": view, "show": {n: s.strip("\n") for n, s in show.items()},
+                        **{f: o[f] for f in ("why", "suggested", "look", "css", "html") if f in o}})
+        parts.append({"k": k, "title": table.get("title", k), "without": table.get("without", "nothing" if kinds else None) or None, "options": out})
+    if wrong:
+        sys.exit(f"{path} is not ready:\n" + "\n".join(f"- {w}" for w in wrong) + "\nSee: decide help")
+
+    sketch = None
+    if kinds:
+        size = [int(n) for n in re.findall(r"\d+", str(top.get("size", "")))] or list(SKETCH[kinds[0]])
+        sketch = {"kind": kinds[0], "size": size[:2], "html": top[kinds[0]], "css": top.get("css", "")}
+    parts.sort(key=lambda p: blanks.index(p["k"]))  # in the order they are read
+    return {"ask": ask, "say": say, "technical": bool(top.get("technical")), "sketch": sketch, "size": str(top.get("size", "")), "parts": parts}
+
+
+def inside(folder, name):
+    """A file under folder, or None if the name leads out of it or to something hidden."""
+    f = (folder / name).resolve()
+    if f.is_relative_to(folder.resolve()) and not any(p.startswith(".") for p in f.relative_to(folder.resolve()).parts):
+        return f
+
+
+# ---------- What is kept: one folder for each question. The agent writes question.json and read.json, the page writes answer.json
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
+    part.write_text(json.dumps(value, indent=1, ensure_ascii=False))
+    part.replace(path)
+    return value
+
+
+def get(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def load(id):
+    q = get(HOME / id / "question.json")
+    if q:
+        a, r = get(HOME / id / "answer.json"), get(HOME / id / "read.json")
+        q |= {"answer": a, "read": r["at"] if a and r and r["sent"] == a["sent"] else None}
+    return q
+
+
+def everything():
+    return [q for d in HOME.glob("*/") if not d.name.startswith("_") and (q := load(d.name))]
+
+
+def record(q, a):
+    """Every decision of a project in one file, the newest first. The rest of the file is the user's."""
+    f, mark, settled = Path(q["dir"]) / "DECISIONS.md", f"<!-- decide: {q['topic']} -->", a["kind"] == "answer" and not a["others"]
+    if not f.parent.is_dir() or not (settled or f.exists()):
+        return
+    text = f.read_text() if f.exists() else "# Decisions\n\nNewest first. `decide` writes here when a question is answered.\n"
+    head, *entries = re.split(r"(?m)^(?=## )", text)
+    entries = [e for e in entries if mark not in e]
+    if settled:
+        left = [f"{p['title']}: {', '.join(o['name'] for o in p['options'] if o['name'] != a['choice'].get(p['k']))}" for p in q["q"]["parts"] if p["k"] in a["choice"]]
+        lines = [f"## {q['q']['ask']}", mark, a["said"], f"In their words: “{a['words']}”" if a["words"] else "", f"Not chosen: {'; '.join(left)}." if left else "", f"{datetime.now():%-d %B %Y}, asked by {q['from']}."]
+        entries.insert(0, "\n\n".join([lines[0] + "\n" + lines[1], *filter(None, lines[2:])]) + "\n\n")
+    f.write_text(head.rstrip("\n") + "\n\n" + "".join(entries).rstrip("\n") + "\n")
+
+
+# ---------- The page's server. It answers only this computer
+
+
+class Page(BaseHTTPRequestHandler):
+    open_pages, lock = 0, threading.Lock()
+
+    def reply(self, body, type="application/json", code=200, policy=None):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("content-type", type)
+        self.send_header("content-length", str(len(data)))
+        self.send_header("cache-control", "no-cache")
+        self.send_header("x-content-type-options", "nosniff")
+        self.send_header("content-security-policy", policy or "default-src 'self'; style-src 'self' 'unsafe-inline' https:; font-src * data:; img-src * data:; frame-src *; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def home(self):  # another website can point its own name at this computer, but not this name
+        if self.headers.get("host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            return True
+        self.reply({"error": "not from here"}, code=403)
+
+    def do_GET(self):
+        if not self.home():
+            return
+        path = unquote(urlsplit(self.path).path)
+        if path == "/health":
+            return self.reply({"pid": os.getpid(), "started": STARTED, "open": Page.open_pages})
+        if path == "/looks.json":
+            return self.reply(looks())
+        if path == "/state":
+            return self.reply(everything())
+        if path.startswith("/try/"):
+            q = load("_" + slug(path[5:]))
+            return self.reply(q, code=200 if q else 404)
+        if path == "/events":
+            return self.events()
+        if path.startswith("/files/"):  # the question's own pictures and pages, known only by a random name
+            _, _, key, name = path.split("/", 3) if path.count("/") > 2 else ("", "", "", "")
+            q = next((q for d in HOME.glob("*/") if (q := load(d.name)) and secrets.compare_digest(q["key"], key)), None)
+            f = q and inside(Path(q["files"]), name)
+            policy = "sandbox allow-scripts allow-forms"  # it can run, but it can't answer for the user
+        else:
+            f, policy = inside(WEB, path.lstrip("/") or "index.html"), None
+            if path.startswith("/assets/") and (own := inside(YOURS, path[8:])) and own.is_file():
+                f = own
+        if not f or not f.is_file():
+            return self.reply({"error": "no such file"}, code=404)
+        self.reply(f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream", policy=policy)
+
+    def events(self):
+        """Tell the page when something changes. An open connection also means the page is open."""
+        look = lambda: sorted((str(f), f.stat().st_mtime_ns) for f in HOME.glob("[!_]*/*.json"))
+        with Page.lock:
+            Page.open_pages += 1
+        try:
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("cache-control", "no-cache")
+            self.end_headers()
+            seen, quiet = None, 0
+            while True:
+                try:
+                    now = look()
+                except FileNotFoundError:  # it changed while we looked
+                    continue
+                if now != seen or quiet > 6:
+                    self.wfile.write(b"data: changed\n\n" if now != seen else b": still here\n\n")
+                    self.wfile.flush()
+                    seen, quiet = now, 0
+                time.sleep(.4)
+                quiet += 1
+        except OSError:
+            pass  # the page was closed
+        finally:
+            with Page.lock:
+                Page.open_pages -= 1
+
+    def do_POST(self):
+        if not self.home():
+            return
+        # Another website can't send this type without asking first, and we never say yes
+        if self.path != "/answer" or self.headers.get("content-type") != "application/json":
+            return self.reply({"error": "no"}, code=404)
+        a = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        q = load(a["id"]) if re.fullmatch(r"[a-z0-9][a-z0-9-]*", a["id"]) else None
+        if not q or q["round"] != a["round"]:
+            return self.reply({"error": f"{q['from'] if q else 'The agent'} has changed this question. Look at the new one."}, code=409)
+        a = {k: a[k] for k in ("kind", "choice", "tune", "others", "words", "said")} | {"sent": datetime.now().isoformat(timespec="milliseconds")}
+        put(HOME / q["id"] / "answer.json", a)
+        record(q, a)
+        self.reply(a)
+
+    def log_message(self, *_):
+        pass
+
+
+STARTED = time.time()
+
+
+def health():
+    try:
+        with urllib.request.urlopen(f"{URL}/health", timeout=3) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
+def server():
+    """Make sure the page is being served, by today's code."""
+    h = health()
+    if h and h["started"] < Path(__file__).resolve().stat().st_mtime:
+        os.kill(h["pid"], signal.SIGTERM)
+        h = None
+        time.sleep(.3)
+    if not h:
+        HOME.mkdir(parents=True, exist_ok=True)
+        with open(HOME / "server.log", "a") as log:  # its own session, so it outlives the agent that asked
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd="/")
+        for _ in range(50):
+            time.sleep(.1)
+            if h := health():
+                break
+        else:
+            sys.exit(f"The page did not start. See {HOME}/server.log")
+    return h
+
+
+def show(where=""):
+    if os.environ.get("DECIDE_OPEN") != "0":
+        webbrowser.open(f"{URL}/{where}")
+
+
+# ---------- For agents
+
+
+def asker():
+    """Which harness runs this command. omp also calls itself Claude Code, so it goes first."""
+    for key, name in (("OMPCODE", "omp"), ("CLAUDECODE", "Claude"), ("OPENCODE", "OpenCode")):
+        if os.environ.get(key):
+            return name
+    names, pid = {"omp": "omp", "claude": "Claude", "opencode": "OpenCode", "dsh": "dsh", "agy": "agy", "gemini": "Gemini", "codex": "Codex"}, os.getpid()
+    for _ in range(12):
+        ppid, _, command = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().partition(" ")
+        for word in command.split()[:2]:
+            if Path(word).name in names:
+                return names[Path(word).name]
+        if not ppid or int(ppid) <= 1:
+            break
+        pid = int(ppid)
+    return "The agent"
+
+
+def project(given):
+    folder = Path(given or ".").resolve()
+    return next((f for f in (folder, *folder.parents) if (f / ".git").exists()), folder)
+
+
+def public(folder):
+    """Can anyone read this repository? True, False, or None when I can't tell."""
+    remote = subprocess.run(["git", "-C", folder, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    if not remote:
+        return False
+    if not (name := re.search(r"github\.com[:/](.+?)(?:\.git)?/?$", remote)):
+        return None
+    try:  # without signing in, so a private one is not found
+        with urllib.request.urlopen(urllib.request.Request(f"https://github.com/{name[1]}", method="HEAD"), timeout=5):
+            return True
+    except urllib.error.HTTPError as e:
+        return False if e.code == 404 else None
+    except OSError:
+        return None
+
+
+def keep_out_of_git(folder):
+    """The questions and DECISIONS.md hold the user's own words. In a public repository they stay on this computer."""
+    if not (folder / ".git").exists():
+        return
+    mine = ["/DECISIONS.md", ".decide/"]
+    f = folder / subprocess.run(["git", "-C", folder, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True).stdout.strip()
+    kept = f.read_text() if f.is_file() else ""
+    if all(line in kept.splitlines() for line in mine) or (seen := public(folder)) is False:
+        return
+    if seen is None:
+        return print("I can't tell if this repository is public. If it is, keep DECISIONS.md and .decide/ out of git.")
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(kept.rstrip("\n") + "\n" + "\n".join(mine) + "\n")
+    print("This repository is public, so DECISIONS.md and .decide/ now stay out of git (.git/info/exclude).")
+
+
+def tell(q):
+    """The answer, in the words the agent should act on. Printing it is what marks it as read."""
+    a, id = q["answer"], q["id"]
+    print(f"\n{q['q']['ask']}\n{a['said']}")
+    if a["words"]:
+        print(f"In their words: “{a['words']}”")
+    if a["kind"] == "answer":
+        print("Choice: " + json.dumps({p["k"]: a["choice"].get(p["k"], "you decide") or "without" for p in q["q"]["parts"]} | a["tune"], ensure_ascii=False))
+    again = "keep the file name and run `decide ask` again."
+    if a["kind"] == "unclear":
+        print("The user did not understand the question. Use simpler words and a clearer example, " + again)
+    elif a["kind"] == "none":
+        print("The user wants different ideas, not other versions of these. Draw them, " + again)
+    elif a["others"]:
+        print(f"The user wants other ideas for: {', '.join(a['others'])}. Put new answers there, " + again + " The other choices stay as they are.")
+    else:
+        if any(p["k"] not in a["choice"] for p in q["q"]["parts"]):
+            print("Where it says you decide, decide, and tell the user what you chose.")
+        print(f"Kept in {q['dir']}/DECISIONS.md")
+    sys.stdout.flush()
+    put(HOME / id / "read.json", {"sent": a["sent"], "at": datetime.now().isoformat(timespec="milliseconds")})
+
+
+def wait(ids):
+    while not (new := [q for i in ids if (q := load(i)) and q["answer"] and not q["read"]]):
+        time.sleep(.5)
+    for q in new:
+        tell(q)
+
+
+def ask(a, trying=False):
+    path, folder = Path(a.file).resolve(), project(a.project)
+    q = {"q": read_question(path), "from": a.sender or asker(), "project": folder.name, "dir": str(folder), "files": str(path.parent), "topic": path.stem}
+    id = q["id"] = ("_" if trying else "") + slug(f"{folder.name} {path.stem}")
+    old = None if trying else load(id)
+    if old and old["q"] == q["q"]:  # the agent was stopped and asks the same again
+        print(f"This is already asked: {URL}/#{id}", flush=True)
+        if old["answer"]:
+            return tell(old)
+    else:
+        q |= {"round": old["round"] + 1 if old else 1, "key": secrets.token_urlsafe(12), "asked": datetime.now().isoformat(timespec="seconds"), "keep": {}, "keepTune": {}}
+        if old and (was := old["answer"]):
+            if was["kind"] == "answer":  # what was chosen before stays chosen, except the parts that need new ideas
+                names = {p["k"]: {o["name"] for o in p["options"]} | {""} for p in q["q"]["parts"]}
+                q["keep"] = {k: v for k, v in was["choice"].items() if k not in was["others"] and v in names.get(k, ())}
+                q["keepTune"] = was["tune"]
+            (HOME / id / "answer.json").replace(HOME / id / f"answer-{old['round']}.json")
+        put(HOME / id / "question.json", q)
+        if not trying:
+            keep_out_of_git(folder)
+    h = server()
+    if trying:
+        return print(f"Nothing is wrong with it. Look at it here, the user does not see it: {URL}/#try/{id[1:]}")
+    if not h["open"]:
+        show(f"#{id}")
+    print(f"Asked: {URL}/#{id}\nWaiting. If your shell stops this, the answer is kept: run `decide wait` or `decide answers` in this project.", flush=True)
+    wait([id])
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("help", "-h", "--help"):
+        return print(__doc__ + "\n" + (HERE / "guide.md").read_text().replace("{apps}", " ".join(looks()["apps"])).replace("{looks}", ", ".join(looks()["looks"])))
+    p = argparse.ArgumentParser(prog="decide")
+    p.add_argument("command", choices=["ask", "wait", "answers", "try", "open", "serve"])
+    p.add_argument("file", nargs="?")
+    p.add_argument("--from", dest="sender")
+    p.add_argument("--project")
+    a = p.parse_args()
+    if a.command == "serve":
+        return ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
+    if a.command == "open":
+        return server() and show()
+    if a.command in ("ask", "try"):
+        return ask(a, a.command == "try") if a.file else p.error("which file?")
+    here = str(project(a.project))
+    mine = [q for q in everything() if q["dir"] == here and a.file in (None, q["topic"], q["id"])]
+    if a.command == "answers":
+        for q in (new := [q for q in mine if q["answer"] and not q["read"]]):
+            tell(q)
+        waiting = [q["q"]["ask"] for q in mine if not q["answer"]]
+        return print(("" if new else "No new answers.") + (f"\nStill waiting for an answer: {'; '.join(waiting)}" if waiting else ""))
+    mine = [q["id"] for q in mine if not q["read"]]
+    if not mine:
+        sys.exit("Everything asked here is answered.")
+    server()
+    wait(mine)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. The answer is kept: decide answers")

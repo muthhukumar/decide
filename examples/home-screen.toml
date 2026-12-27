@@ -1,0 +1,48 @@
+ask = "How should your apps sit on the home screen?"
+say = "Stand my apps on {pane}. Shape the icons {icons}, and show the ones I want now {now}."
+size = "360x620"
+phone = """
+<wallpaper></wallpaper>
+<panel part="pane">
+  <apps part="icons" lit="now" at="Morning">mail* calendar* weather* maps chat notes music photos</apps>
+  <apps part="icons" lit="now" at="Evening">music* photos* chat* notes mail maps weather calendar</apps>
+  <apps part="icons" lit="now">phone camera clock browser*</apps>
+  <search>Search</search>
+</panel>"""
+
+[pane]
+title = "Behind the apps"
+[pane.Glass]
+look = "glass"
+[pane.Tray]
+say = "a dark tray"
+look = "tray"
+
+[icons]
+title = "Icon shape"
+without = "as they are"
+[icons.Keys]
+say = "like keys"
+look = "keys"
+[icons.Beads]
+say = "like beads"
+look = "beads"
+[icons.Glass]
+say = "like glass"
+look = "glass"
+
+[now]
+title = "Apps you want now"
+without = "like the others"
+[now.Glow]
+say = "glowing"
+look = "glow"
+[now.Beads]
+say = "as coloured beads"
+look = "beads"
+[now.Glass]
+say = "in coloured glass"
+look = "glass"
+[now.Solid]
+say = "in solid colour"
+look = "solid"
