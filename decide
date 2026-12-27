@@ -15,7 +15,7 @@ import sys
 if sys.version_info < (3, 11):
     sys.exit("decide needs Python 3.11 or newer")
 
-import argparse, json, mimetypes, os, re, secrets, signal, subprocess, threading, time, tomllib, urllib.error, urllib.request, webbrowser
+import argparse, json, mimetypes, os, re, secrets, signal, socketserver, subprocess, threading, time, tomllib, urllib.error, urllib.request, webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -265,6 +265,12 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):  # Python's own version looks up this computer's name, which takes half a minute on some networks
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 STARTED = time.time()
 
 
@@ -427,7 +433,7 @@ def main():
     p.add_argument("--project")
     a = p.parse_args()
     if a.command == "serve":
-        return ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
+        return Server(("127.0.0.1", PORT), Page).serve_forever()
     if a.command == "open":
         return server() and show()
     if a.command in ("ask", "try"):

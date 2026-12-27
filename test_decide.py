@@ -48,10 +48,10 @@ class Decide(unittest.TestCase):
         """Ask in the background, as an agent does, and come back when the page can show it."""
         p = subprocess.Popen([sys.executable, HERE / "decide", "ask", self.file(text), "--from", "Tester"], cwd=self.dir, env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
-        said = p.stdout.readline()
-        while "Waiting" not in said and "already" not in said:
-            said += p.stdout.readline()
-        return p
+        for line in p.stdout:
+            if "Waiting" in line:
+                return p
+        self.fail("decide stopped before it asked")
 
     def http(self, path, body=None, **headers):
         r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", json.dumps(body).encode() if body else None, {"content-type": "application/json"} | headers)
@@ -98,7 +98,7 @@ class Decide(unittest.TestCase):
         self.ask(picture)
         self.assertEqual(self.http("/state")[0]["round"], 1)
 
-    def test_a_new_round_keeps_what_he_chose(self):
+    def test_a_new_round_keeps_what_was_chosen(self):
         two = WORDS.replace("in {store}.", "in {store}, {when}.") + '[when]\ntitle = "When"\n[when.Now]\ntext = "now"\n[when.Later]\ntext = "later"\n'
         p = self.ask(two)
         self.answer(choice={"store": "Files", "when": "Now"}, others=["when"])
@@ -109,7 +109,7 @@ class Decide(unittest.TestCase):
         self.assertEqual((q["round"], q["keep"], q["answer"]), (2, {"store": "Files"}, None))
         self.refused(409, self.answer, round=1)  # the old page is still open somewhere
 
-    def test_a_changed_mind_replaces_the_decision_and_leaves_his_own_notes(self):
+    def test_a_changed_mind_replaces_the_decision_and_leaves_other_notes(self):
         self.ask()
         self.answer()
         f = self.dir / "DECISIONS.md"
